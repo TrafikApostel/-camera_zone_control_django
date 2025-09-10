@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="csrf-token" content="{{ csrf_token }}">
+
+  <title>Установка камеры с ИИ — Оповещение о вторжении в запретную зону</title>
+  <style>
+    :root{--bg:#0b1220;--card:#0f1724;--fg:#e6eef6;--muted:#9aa7b9;--accent:#22d3ee;--danger:#ef4444}
+    *{box-sizing:border-box}
+    body{margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,Arial;background:linear-gradient(180deg,#041021,#071430);color:var(--fg);}
+    header{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;border-bottom:1px solid rgba(255,255,255,0.03)}
+    main{max-width:1100px;margin:20px auto;padding:18px}
+    .card{background:var(--card);border-radius:12px;padding:14px;margin-bottom:14px;box-shadow:0 8px 30px rgba(2,6,23,.6)}
+    h1{font-size:18px;margin:0}
+    .row{display:grid;grid-template-columns:1fr 360px;gap:14px}
+    @media(max-width:980px){.row{grid-template-columns:1fr}}
+    video{width:100%;height:auto;border-radius:8px;background:#000}
+    canvas#overlay{position:absolute;left:0;top:0}
+    .viewer{position:relative}
+    .controls{display:flex;flex-direction:column;gap:8px}
+    label{font-size:13px;color:var(--muted)}
+    input[type=text],input[type=url],select,button,textarea{width:100%;padding:8px;border-radius:8px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:var(--fg)}
+    .btn{padding:10px;border-radius:8px;border:0;background:var(--accent);color:#002;cursor:pointer}
+    .btn.warn{background:var(--danger);color:#fff}
+    .toolbar{display:flex;gap:8px}
+    .small{font-size:13px;color:var(--muted)}
+    .status{display:flex;gap:8px;align-items:center}
+    .badge{padding:6px 8px;border-radius:999px;background:rgba(255,255,255,0.04);font-size:13px}
+    footer{color:var(--muted);font-size:13px;text-align:center;padding:8px}
+    .log{max-height:160px;overflow:auto;background:rgba(0,0,0,0.25);padding:8px;border-radius:8px;font-family:monospace;font-size:13px}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Камеры с ИИ — оповещение о входе в запретную зону</h1>
+    <div class="status">
+      <div class="badge" id="modelStatus">Модель: не загружена</div>
+      <div class="badge" id="alertBadge">Статус: готов</div>
+    </div>
+  </header>
+  <main>
+    <div class="row">
+      <section class="card">
+        <div style="display:flex;flex-direction:column;gap:12px">
+          <div class="viewer">
+             <video id="video" width="640" height="480" autoplay></video>
+<script>
+navigator.mediaDevices.getUserMedia({ video: true, audio: false })
+  .then(stream => {
+    document.getElementById('video').srcObject = stream;
+  })
+  .catch(err => console.error("Ошибка доступа к камере:", err));
+</script>
+            <canvas id="overlay"></canvas>
+          </div>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between;align-items:center">
+            <div style="flex:1" class="toolbar">
+              <button id="startBtn" class="btn">▶ Запустить камеру</button>
+              <button id="stopBtn" class="btn warn">■ Остановить камеру</button>
+              <button id="clearZoneBtn" class="btn">Очистить зону</button>
+              <button id="saveZoneBtn" class="btn">Сохранить зону</button>
+            </div>
+            <div style="width:260px;text-align:right" class="small">Проведи мышью по видео чтобы нарисовать запретную зону. Нажми «Сохранить зону».</div>
+          </div>
+
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <label class="small">Частота проверки (мс)</label>
+            <input id="intervalInput" type="text" value="700" />
+            <label class="small">Порог уверенности (0-1)</label>
+            <input id="scoreInput" type="text" value="0.5" />
+            <label class="small">Webhook URL (POST)</label>
+            <input id="webhookInput" type="url" placeholder="https://example.com/webhook" />
+          </div>
+
+          <div>
+            <div class="small">Лог событий:</div>
+            <div id="log" class="log"></div>
+          </div>
+
+        </div>
+      </section>
+
+      <aside class="card">
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <h2>Настройки и инструкция</h2>
+          <div class="small">Инструкция:</div>
+          <ol class="small">
+            <li>Нажми <b>Запустить камеру</b>.</li>
+            <li>Нарисуй область (зажми левую кнопку мыши на видео и веди), затем нажми <b>Сохранить зону</b>.</li>
+            <li>Введи Webhook URL для получения уведомлений (опционально).</li>
+            <li>Если кто-то окажется в зоне — сработает оповещение, и будет отправлен POST на webhook с JSON.</li>
+          </ol>
+
+          <div>
+            <label class="small">Тестовое уведомление:</label>
+            <button id="testAlertBtn" class="btn">Отправить тестовое оповещение</button>
+          </div>
+
+          <div>
+            <label class="small">Состояние модели детекции:</label>
+            <div class="small">Используется COCO-SSD через TensorFlow.js (на стороне клиента).</div>
+          </div>
+
+          <div>
+            <label class="small">Формат POST webhook:</label>
+            <pre class="small">{
+  "event": "intrusion",
+  "time": "2025-09-08T15:00:00Z",
+  "bbox": [x,y,width,height],
+  "score": 0.87
+}</pre>
+          </div>
+
+          <div>
+            <label class="small">Примечание:</label>
+            <div class="small">Производительность зависит от браузера/устройства. При слабом CPU выставь больше интервал.</div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </main>
+  <footer>Локальный HTML/JS. Модель загружается из CDN TensorFlow.js.</footer>
+
+  <!-- TensorFlow.js и COCO-SSD -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.12.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.2/dist/coco-ssd.min.js"></script>
+  <script>
+      function captureFrame() {
+      const tempCanvas = document.createElement("canvas");
+      tempCanvas.width = video.videoWidth;
+      tempCanvas.height = video.videoHeight;
+      const ctx = tempCanvas.getContext("2d");
+      ctx.drawImage(video, 0, 0, tempCanvas.width, tempCanvas.height);
+      return new Promise(resolve => {
+        tempCanvas.toBlob(blob => {
+          resolve(blob);
+        }, "image/jpeg", 0.85);
+      });
+    }
+    function getCSRFToken() {
+    return document.querySelector('meta[name="csrf-token"]').getAttribute('content');
+    }
+    // Элементы
+    const video = document.getElementById('video');
+    const overlay = document.getElementById('overlay');
+    const startBtn = document.getElementById('startBtn');
+    const stopBtn = document.getElementById('stopBtn');
+    const clearZoneBtn = document.getElementById('clearZoneBtn');
+    const saveZoneBtn = document.getElementById('saveZoneBtn');
+    const testAlertBtn = document.getElementById('testAlertBtn');
+    const logEl = document.getElementById('log');
+    const modelStatus = document.getElementById('modelStatus');
+    const alertBadge = document.getElementById('alertBadge');
+    const webhookInput = document.getElementById('webhookInput');
+    const intervalInput = document.getElementById('intervalInput');
+    const scoreInput = document.getElementById('scoreInput');
+
+    let model = null;
+    let stream = null;
+    let checking = false;
+    let checkTimer = null;
+    let zone = []; // массив точек {x,y} в координатах canvas
+    let savedZone = null; // polygon
+
+    // Настройка canvas
+    function fitCanvas(){
+      overlay.width = video.videoWidth;
+      overlay.height = video.videoHeight;
+      overlay.style.width = video.clientWidth + 'px';
+      overlay.style.height = video.clientHeight + 'px';
+    }
+
+    // Рисование
+    function draw(){
+      const ctx = overlay.getContext('2d');
+      ctx.clearRect(0,0,overlay.width,overlay.height);
+      // нарисовать сохраненную зону
+      if(savedZone){
+        ctx.fillStyle = 'rgba(255,0,0,0.12)';
+        ctx.strokeStyle = 'rgba(255,0,0,0.7)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        savedZone.forEach((p,i)=> i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      // текущая рисуемая линия
+      if(zone.length>0){
+        ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        zone.forEach((p,i)=> i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));
+        ctx.stroke();
+      }
+    }
+
+    overlay.addEventListener('mousedown', (ev)=>{
+      if(video.readyState===0) return;
+      const rect = overlay.getBoundingClientRect();
+      const x = (ev.clientX - rect.left) * (overlay.width/rect.width);
+      const y = (ev.clientY - rect.top) * (overlay.height/rect.height);
+      zone.push({x,y});
+      draw();
+      function move(e){
+        const mx = (e.clientX - rect.left) * (overlay.width/rect.width);
+        const my = (e.clientY - rect.top) * (overlay.height/rect.height);
+        zone.push({x:mx,y:my});
+        draw();
+      }
+      function up(){
+        window.removeEventListener('mousemove', move);
+        window.removeEventListener('mouseup', up);
+      }
+      window.addEventListener('mousemove', move);
+      window.addEventListener('mouseup', up);
+    });
+
+    clearZoneBtn.addEventListener('click', ()=>{ zone = []; savedZone = null; draw(); log('Зона очищена'); });
+    saveZoneBtn.addEventListener('click', ()=>{ if(zone.length>2){ savedZone = simplify(zone); zone = []; draw(); log('Зона сохранена'); } else alert('Нарисуйте полигон минимум из 3 точек'); });
+
+    // Простая упрощалка: берем каждые 6 точек, чтобы не было жуткой плотности
+    function simplify(points){
+      const step = Math.max(1, Math.floor(points.length/40));
+      return points.filter((p,i)=> i%step===0);
+    }
+
+    // Лог
+    function log(txt){
+      const time = new Date().toISOString();
+      logEl.innerText = time + ' - ' + txt + '\n' + logEl.innerText;
+    }
+
+    // Проверка пересечения bbox с полигоном
+    function rectIntersectsPolygon(bbox, polygon){
+      // bbox = [x, y, width, height]
+      const [x,y,w,h] = bbox;
+      // 1) если любой угол bbox внутри полигона
+      const corners = [[x,y],[x+w,y],[x,y+h],[x+w,y+h]];
+      for(const c of corners){ if(pointInPoly(c, polygon)) return true; }
+      // 2) если любая вершина полигона внутри bbox
+      for(const p of polygon){ if(p.x>=x && p.x<=x+w && p.y>=y && p.y<=y+h) return true; }
+      // 3) (не реализовано) проверка пересечения рёбер — редко нужна в нашей задаче
+      return false;
+    }
+
+    // точка в полигоне (ray-casting)
+    function pointInPoly(pt, vs) {
+      const x = pt[0], y = pt[1];
+      let inside = false;
+      for (let i = 0, j = vs.length - 1; i < vs.length; j = i++) {
+        const xi = vs[i].x, yi = vs[i].y;
+        const xj = vs[j].x, yj = vs[j].y;
+        const intersect = ((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi + 0.0000001) + xi);
+        if (intersect) inside = !inside;
+      }
+      return inside;
+    }
+
+    // Отправка webhook
+    async function sendWebhook(payload, withImage = false){
+  const url = webhookInput.value.trim();
+  if(!url) return;
+  const csrftoken = getCSRFToken();
+
+  try {
+    if(withImage){
+      const formData = new FormData();
+      formData.append("json", new Blob([JSON.stringify(payload)], {type:"application/json"}));
+      const blob = await captureFrame();
+      formData.append("image", blob, "frame.jpg");
+
+      await fetch(url, {
+        method: "POST",
+        headers: { "X-CSRFToken": csrftoken },
+        body: formData
+      });
+    } else {
+      await fetch(url, {
+        method:"POST",
+        headers:{
+          "Content-Type":"application/json",
+          "X-CSRFToken": csrftoken
+        },
+        body: JSON.stringify(payload)
+      });
+    }
+    log("Webhook отправлен");
+  } catch(e){
+    log("Ошибка webhook: "+e.message);
+  }
+}
+
+
+    // Детектор и цикл
+    async function loadModel(){
+      modelStatus.innerText = 'Загрузка модели...';
+      model = await cocoSsd.load();
+      modelStatus.innerText = 'Модель: загружена';
+      log('Модель загружена');
+    }
+
+    async function checkFrame(){
+      if(!model || !video || video.readyState===0 || !savedZone) return;
+      const minScore = parseFloat(scoreInput.value) || 0.5;
+      const predictions = await model.detect(video);
+      const persons = predictions.filter(p=> p.class==='person' && p.score>=minScore);
+      // отрисовка боксов
+      const ctx = overlay.getContext('2d');
+      draw();
+      ctx.strokeStyle='rgba(0,255,0,0.8)'; ctx.lineWidth=2; ctx.font='14px Arial'; ctx.fillStyle='rgba(0,255,0,0.8)';
+      for(const p of persons){
+        const [x,y,w,h] = p.bbox; // в координатах видео
+        ctx.strokeRect(x,y,w,h);
+        ctx.fillText((p.score).toFixed(2), x, y>10?y-6:10);
+        if(rectIntersectsPolygon([x,y,w,h], savedZone)){
+          // тревога
+          alertBadge.innerText = 'Тревога!';
+          alertBadge.style.background = 'rgba(239,68,68,0.9)';
+          log('Обнаружено пересечение, score=' + p.score.toFixed(2));
+          // отправка webhook
+          const payload = { event:'intrusion', time:new Date().toISOString(), bbox:[x,y,w,h], score:p.score };
+          sendWebhook(payload, true);
+          // звук
+          beep();
+        }
+      }
+    }
+
+    function startChecking(){
+      if(checking) return;
+      checking = true;
+      const interval = Math.max(200, parseInt(intervalInput.value) || 700);
+      checkTimer = setInterval(checkFrame, interval);
+      log('Проверка запущена, интервал=' + interval + 'ms');
+    }
+    function stopChecking(){ if(checkTimer) clearInterval(checkTimer); checking=false; log('Проверка остановлена'); alertBadge.innerText='Готов'; alertBadge.style.background=''; }
+
+    // Простое оповещение звуком
+    function beep(){
+      try{
+        const ctx = new (window.AudioContext||window.webkitAudioContext)();
+        const o = ctx.createOscillator(); const g = ctx.createGain();
+        o.type='sine'; o.frequency.value=880; g.gain.value=0.05; o.connect(g); g.connect(ctx.destination); o.start(); setTimeout(()=>{ o.stop(); ctx.close(); },120);
+      }catch(e){ console.warn('beep err',e); }
+    }
+
+    // Камера
+    startBtn.addEventListener('click', async ()=>{
+      try{
+        stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
+        video.srcObject = stream;
+        await video.play();
+        fitCanvas();
+        window.addEventListener('resize', fitCanvas);
+        await loadModel();
+        startChecking();
+      }catch(e){ alert('Ошибка доступа к камере: '+e.message); }
+    });
+
+    stopBtn.addEventListener('click', ()=>{
+      if(stream){ stream.getTracks().forEach(t=>t.stop()); video.srcObject=null; }
+      stopChecking();
+    });
+
+    testAlertBtn.addEventListener('click', ()=>{ const payload={event:'test',time:new Date().toISOString()}; sendWebhook(payload); log('Тестовое оповещение отправлено'); });
+
+    // при изменении размера видео корректируем canvas
+    video.addEventListener('loadedmetadata', fitCanvas);
+
+    // автосохранение зоны в localStorage
+    saveZoneBtn.addEventListener('click', ()=>{
+      if(savedZone) localStorage.setItem('savedZone', JSON.stringify(savedZone));
+    });
+    // загрузить ранее сохранённую зону
+    window.addEventListener('load', ()=>{
+      const s = localStorage.getItem('savedZone');
+      if(s){ savedZone = JSON.parse(s); draw(); log('Зона загружена из localStorage'); }
+    });
+
+    // Обработчик перед отправкой: проверяем, что модель загружена
+    (async ()=>{
+      // заранее загружаем модель, чтобы интерфейс был плавнее
+      try{ model = await cocoSsd.load(); modelStatus.innerText='Модель: загружена'; log('Модель предзагружена'); }catch(e){ modelStatus.innerText='Ошибка загрузки модели'; log('Ошибка загрузки модели: '+e.message); }
+    })();
+
+    // Сохранение webhook в localStorage
+    webhookInput.addEventListener('change', ()=> localStorage.setItem('webhook', webhookInput.value));
+    window.addEventListener('load', ()=>{ const w=localStorage.getItem('webhook'); if(w) webhookInput.value=w; });
+  </script>
+</body>
+</html>
